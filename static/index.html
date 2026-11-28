@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HealthChain: DPDP Consent Portal (demo)</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0}
+header{display:flex;gap:12px;align-items:center;padding:12px 20px;background:#111c33;flex-wrap:wrap}
+header h1{font-size:18px;margin:0;flex:1}main{max-width:980px;margin:20px auto;padding:0 16px}
+.card{background:#1e293b;border-radius:8px;padding:16px;margin-bottom:16px}
+select,input,button{padding:7px 10px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#e2e8f0;font-size:14px}
+button{background:#0d9488;border:0;cursor:pointer}button.red{background:#dc2626}button.grey{background:#475569}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:7px;border-bottom:1px solid #334155}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.ok{color:#34d399}.bad{color:#f87171}.mono{font-family:ui-monospace,monospace;font-size:12px;color:#94a3b8}
+.blocks{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px}.block{min-width:170px;background:#0f172a;border-radius:6px;padding:8px}
+.stats{display:flex;gap:24px}.stats b{font-size:24px;display:block}
+</style></head><body>
+<header><h1>HealthChain: DPDP Act 2023 consent portal (demo)</h1>
+<label>Role <select id="role"><option value="patient">Patient</option><option value="doctor">Doctor</option><option value="auditor">Auditor</option></select></label>
+<label id="pwrap">Patient <select id="pid"></select></label>
+<button class="grey" onclick="resetDemo()">Reset demo</button></header>
+<main><p id="msg" class="mono"></p><div id="view"></div></main>
+<script>
+const $=id=>document.getElementById(id);
+const role=()=>$('role').value, pid=()=>$('pid').value;
+async function call(path,method='GET',body){
+  const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json','X-Role':role()},body:body?JSON.stringify(body):undefined});
+  const d=await r.json(); if(!r.ok) throw new Error(d.error||'Request failed'); return d;}
+function say(t,bad){$('msg').textContent=t;$('msg').className='mono '+(bad?'bad':'ok');}
+async function act(fn,ok){try{await fn();say(ok);}catch(e){say(e.message,true);}render();}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function init(){const ps=await call('/patients');
+  $('pid').innerHTML=ps.map(p=>`<option>${p.patientId}</option>`).join('');
+  $('role').onchange=render;$('pid').onchange=render;render();}
+async function render(){
+  $('pwrap').style.display=role()==='patient'?'':'none';
+  try{ if(role()==='patient') await patientView(); else if(role()==='doctor') await doctorView(); else await auditorView();}
+  catch(e){say(e.message,true);}}
+async function patientView(){
+  const d=await call('/patient/'+pid());
+  if(d.erased){$('view').innerHTML=`<div class="card"><h3>${d.patientId}</h3><p class="bad">Data erased. The encryption key was destroyed; the ledger keeps only the erasure event hash.</p>${hist(d.history)}</div>`;return;}
+  $('view').innerHTML=`<div class="card"><h3>${d.patientId}: ${esc(d.profile.name)} (${d.profile.age}, ${d.profile.gender})</h3>
+   <div class="row"><select id="cf"><option>name</option><option>age</option><option>gender</option></select><input id="cv" placeholder="Corrected value">
+   <button onclick="act(()=>call('/correct','POST',{patientId:pid(),field:cf.value,value:cf.value==='age'?Number(cv.value):cv.value}),'Correction recorded (Sec. 12(b))')">Request correction</button>
+   <button class="red" onclick="if(confirm('Erase all data? This destroys the key permanently.'))act(()=>call('/erase','POST',{patientId:pid()}),'Erasure completed (Sec. 12(c))')">Request erasure</button></div></div>
+  <div class="card"><h3>Active consents</h3><table><tr><th>Category</th><th>Purpose</th><th>Expires</th><th></th></tr>
+  ${d.consents.map(c=>`<tr><td>${c.dataCategory}</td><td>${c.purposeCode}</td><td>${c.expiryDate}</td><td><button class="grey" onclick="act(()=>call('/revoke','POST',{eventId:'${c.eventId}'}),'Consent revoked (Sec. 6(4))')">Revoke</button></td></tr>`).join('')||'<tr><td colspan=4>None</td></tr>'}</table>
+   <div class="row"><select id="gc"><option>lab_reports</option><option>prescriptions</option><option>imaging</option></select>
+   <select id="gp"><option>treatment</option><option>insurance</option><option>anonymised_research</option><option>emergency_care</option><option>marketing</option></select>
+   <input id="ge" type="number" value="365" style="width:90px"><button onclick="act(()=>call('/consent','POST',{patientId:pid(),dataCategory:gc.value,purposeCode:gp.value,expiryDays:ge.value}),'Consent granted and hash anchored')">Grant consent</button></div>
+   <p class="mono">Tip: "marketing" is not an approved purpose, so the chaincode rejects it (Rule 2).</p></div>
+  <div class="card"><h3>My event history</h3>${hist(d.history)}</div>`;}
+const hist=h=>`<table><tr><th>Event</th><th>Type</th><th>Purpose</th><th>Time</th></tr>${h.map(e=>`<tr><td>${e.eventId}</td><td>${e.eventType}</td><td>${e.purposeCode}</td><td class="mono">${e.timestamp}</td></tr>`).join('')}</table>`;
+async function doctorView(){
+  const ps=await call('/patients');
+  $('view').innerHTML=`<div class="card"><h3>Patient directory (record access is consent-gated)</h3><table><tr><th>ID</th><th>Active consents</th><th></th></tr>
+  ${ps.map(p=>`<tr><td>${p.patientId}</td><td>${p.erased?'<span class=bad>erased</span>':p.consents.map(c=>c.purpose).join(', ')||'none'}</td>
+  <td><button onclick="openRec('${p.patientId}')">Open record</button></td></tr>`).join('')}</table><div id="rec"></div></div>`;}
+async function openRec(id){try{const r=await call('/patients/'+id+'/record');$('rec').innerHTML=`<p class="ok">${id}: ${esc(r.name)}, ${r.age}, ${r.gender}</p>`;}
+  catch(e){$('rec').innerHTML=`<p class="bad">${id}: ${esc(e.message)}</p>`;}}
+async function auditorView(){
+  const d=await call('/ledger');const ids=Object.keys(d.events);
+  $('view').innerHTML=`<div class="card stats"><div><b>${d.blocks.length}</b>Blocks</div><div><b>${ids.length}</b>Transactions</div><div><b id="st">?</b>Integrity</div></div>
+  <div class="card"><div class="row"><button onclick="verify()">Verify integrity</button>
+  <select id="te">${ids.map(i=>`<option>${i}</option>`).join('')}</select><button class="red" onclick="act(()=>call('/tamper','POST',{eventId:te.value}),'Simulated hack: off-chain record changed. Now click Verify integrity.')">Simulate hack</button></div><div id="issues"></div></div>
+  <div class="card"><h3>Ledger</h3><div class="blocks">${d.blocks.map(b=>`<div class="block"><b>Block #${b.index}</b><div class="mono">hash ${b.blockHash.slice(0,12)}…<br>prev ${b.prevHash.slice(0,12)}…<br>root ${b.merkleRoot.slice(0,12)}…<br>${b.eventIds.length} tx</div></div>`).join('')}</div></div>
+  <div class="card"><h3>Consents expiring within 30 days (flag only)</h3>${d.expiring.length?d.expiring.map(e=>`<p>${e.patientId} ${e.purposeCode}: ${e.daysLeft} days left</p>`).join(''):'<p>None</p>'}</div>`;}
+async function verify(){const r=await call('/verify','POST');$('st').textContent=r.status;$('st').className=r.status==='SECURE'?'ok':'bad';
+  $('issues').innerHTML=r.issues.map(i=>`<p class="bad">Block ${i.block}${i.eventId?' / '+i.eventId:''}: ${i.problem}</p>`).join('');}
+async function resetDemo(){await call('/reset','POST');say('Demo reset');init();}
+init();
+</script></body></html>
